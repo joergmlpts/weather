@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-import os, requests, shelve, sys, time
+from __future__ import annotations
+
+import os
+import shelve
+import sys
+import time
+from typing import Any
+
+import requests
 
 #
 # Simple command-line tool that obtains forecast from National Weather Service.
@@ -33,30 +41,43 @@ ACCEPT = 'application/geo+json'
 #
 # Get our location estimate based on IP address; returns None on error.
 #
-def getLocation():
+def getLocation() -> dict[str, Any] | None:
+    """Return an IP-based location estimate, or None on error."""
     url = 'http://ip-api.com/json/?fields=1097945'
     result = getUrlWithCache(url, CACHE_LOCATION_EXPIRATION,
-                             {'Content-type':'application/json'})
-    if result is not None and result['status'] == 'success':
+                             {'Content-type': 'application/json'})
+    if isinstance(result, dict) and result.get('status') == 'success':
         return result
+    return None
 
 #
 # Get the NWS grid for a particular location; returns None on error.
 #
-def getGrid(latitude, longitude):
+def getGrid(latitude: float, longitude: float) -> dict[str, Any] | None:
+    """Return the NWS grid/endpoint metadata for a latitude and longitude."""
     url = f'https://api.weather.gov/points/{latitude},{longitude}'
-    return getUrlWithCache(url, CACHE_GRID_EXPIRATION)
+    result = getUrlWithCache(url, CACHE_GRID_EXPIRATION)
+    if isinstance(result, dict):
+        return result
+    return None
 
 #
 # Get a forecast; the urls for forecasts are obtained with getGrid().
 #
-def getUrlWithCache(url, cache_expiration=CACHE_FORECAST_EXPIRATION,
-                    headers={'User-Agent':AGENT, 'Accept':ACCEPT}):
+def getUrlWithCache(
+    url: str,
+    cache_expiration: int = CACHE_FORECAST_EXPIRATION,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Fetch a JSON URL with simple on-disk caching and retry on rate limits."""
+    if headers is None:
+        headers = {'User-Agent': AGENT, 'Accept': ACCEPT}
+
     tim = time.time()
-    if not url in cache or cache[url][0] < tim - cache_expiration:
+    if url not in cache or cache[url][0] < tim - cache_expiration:
         delay = TOO_MANY_API_CALLS_DELAY
         while True:
-            response = requests.get(url, headers=headers)
+            response = requests.get(url, headers=headers, timeout=10)
             if response.status_code == requests.codes.too_many:
                 time.sleep(delay)
                 delay *= 2
@@ -66,10 +87,14 @@ def getUrlWithCache(url, cache_expiration=CACHE_FORECAST_EXPIRATION,
         if response.status_code == requests.codes.ok:
             cache[url] = (tim, response.json())
         else:
-            print (f"*** Error #{response.status_code} for url '{url}'. ***")
-            print (response.text)
+            print(f"*** Error #{response.status_code} for url '{url}'. ***")
+            print(response.text)
             return None
-    return cache[url][1]
+
+    cached = cache[url][1]
+    if isinstance(cached, dict):
+        return cached
+    return None
 
 
 #
@@ -80,32 +105,36 @@ if __name__ == '__main__':
     import argparse
 
     # Command-line parameter checks.
-    def latitude(lat):
+    def latitude(lat: str) -> float:
+        """Parse and validate a latitude argument."""
         try:
-            lat = float(lat)
-            if lat > -90 and lat < 90:
-                return lat
-        except:
+            lat_f = float(lat)
+            if -90 < lat_f < 90:
+                return lat_f
+        except Exception:
             pass
-        raise argparse.ArgumentTypeError('Latitude must be between -90 and '
-                                         '90 degrees.')
+        raise argparse.ArgumentTypeError(
+            'Latitude must be between -90 and 90 degrees.'
+        )
 
-    def longitude(lon):
+    def longitude(lon: str) -> float:
+        """Parse and validate a longitude argument."""
         try:
-            lon = float(lon)
-            if lon >= -180.0 and lon < 180:
-                return lon
-        except:
+            lon_f = float(lon)
+            if -180.0 <= lon_f < 180:
+                return lon_f
+        except Exception:
             pass
-        raise argparse.ArgumentTypeError('Longitude must be between -180 '
-                                         'and 180 degrees.')
+        raise argparse.ArgumentTypeError(
+            'Longitude must be between -180 and 180 degrees.'
+        )
 
-    # Print a title, an underlined line of text.
-    def printTitle(title, newLine=True):
+    def printTitle(title: str, newLine: bool = True) -> None:
+        """Print a title with an underline, optionally followed by a blank line."""
         print(title)
         print('=' * len(title))
         if newLine:
-            print()    
+            print()
     #
     # Parse command-line.
     #
@@ -153,15 +182,16 @@ if __name__ == '__main__':
     # First of all, download and report alerts if there are any.
     #
     alerts = getUrlWithCache(alertUrl, CACHE_ALERT_EXPIRATION)
-    for alert in alerts['features']:
-        properties = alert['properties']
-        printTitle(' '.join(properties['headline'].split()),
-                   newLine=False)
-        if 'description' in properties and properties['description'] is not None:
-            print(properties['description'].strip())
-        if 'instruction' in properties and properties['instruction'] is not None:
-            print(properties['instruction'].strip())
-        print()
+    if alerts is not None:
+        for alert in alerts.get('features', []):
+            properties = alert['properties']
+            printTitle(' '.join(properties['headline'].split()),
+                       newLine=False)
+            if 'description' in properties and properties['description'] is not None:
+                print(properties['description'].strip())
+            if 'instruction' in properties and properties['instruction'] is not None:
+                print(properties['instruction'].strip())
+            print()
 
     #
     # Download and print forecast.
